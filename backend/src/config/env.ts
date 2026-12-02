@@ -6,6 +6,12 @@ function required(name: string): string {
   return value;
 }
 
+/** An optional setting; blank or whitespace-only counts as unset (a dashboard entry left empty). */
+function optional(name: string): string | undefined {
+  const value = process.env[name];
+  return value?.trim() ? value : undefined;
+}
+
 const isProduction = process.env.NODE_ENV === "production";
 
 /** Used only when CORS_ORIGINS is unset — production must never fall back to localhost. */
@@ -24,8 +30,11 @@ export const env = {
   jwtSecret: required("JWT_SECRET"),
   jwtExpiresIn: process.env.JWT_EXPIRES_IN ?? "7d",
 
-  /** Signs the short-lived "this email is verified" token used between OTP and registration. */
-  emailVerificationSecret: process.env.EMAIL_VERIFICATION_SECRET ?? required("JWT_SECRET"),
+  /**
+   * Signs the short-lived "this email is verified" token used between OTP and registration. Blank
+   * counts as unset: jwt.sign throws on an empty secret, which broke every sign-up verification.
+   */
+  emailVerificationSecret: optional("EMAIL_VERIFICATION_SECRET") ?? required("JWT_SECRET"),
 
   /** Encrypts payout details at rest (AES-256-GCM, 64 hex chars). */
   appEncryptionKey: process.env.APP_ENCRYPTION_KEY ?? "",
@@ -66,7 +75,12 @@ export function productionConfigProblems(): string[] {
     if (!process.env[name]) problems.push(`${name} is not set`);
   };
   need("CORS_ORIGINS");
-  need("EMAIL_VERIFICATION_SECRET");
+  const verificationSecret = process.env.EMAIL_VERIFICATION_SECRET;
+  if (verificationSecret === undefined) {
+    problems.push("EMAIL_VERIFICATION_SECRET is not set (using JWT_SECRET)");
+  } else if (!verificationSecret.trim()) {
+    problems.push("EMAIL_VERIFICATION_SECRET is set but blank — using JWT_SECRET instead; delete it or give it a value");
+  }
   need("RAZORPAY_KEY_ID");
   need("RAZORPAY_KEY_SECRET");
   need("RAZORPAY_WEBHOOK_SECRET");
