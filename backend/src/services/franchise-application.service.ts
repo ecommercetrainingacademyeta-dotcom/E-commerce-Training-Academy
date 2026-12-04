@@ -330,13 +330,18 @@ export async function submitApplication(input: { userId: string; body: Record<st
 
 /** Email after the commit; failures are logged, never fatal (the application is already saved). */
 async function notify(applicationId: string, userId: string, to: string, applicationNo: string) {
+  // The status page, not the dashboard: the dashboard sends anyone without a course purchase to /courses.
+  const statusLink = `${env.siteUrl}/franchise/application`;
   let status = "SENT";
   let error: string | null = null;
   try {
     await sendEmail({
       to,
       subject: `Franchise application received — ${applicationNo}`,
-      html: `<p>We've received your franchise application <strong>${applicationNo}</strong>.</p><p>You can follow its status in your dashboard. We'll email you when it moves to the next stage.</p>`,
+      html:
+        `<p>We've received your franchise application <strong>${escapeHtml(applicationNo)}</strong>.</p>` +
+        `<p>Sign in to follow its status: <a href="${escapeHtml(statusLink)}">${escapeHtml(statusLink)}</a></p>` +
+        `<p>We'll email you when it moves to the next stage.</p>`,
     });
   } catch (e) {
     status = "FAILED";

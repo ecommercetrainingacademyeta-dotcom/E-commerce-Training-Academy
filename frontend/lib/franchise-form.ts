@@ -128,6 +128,49 @@ export function applicationStepIssue(step: number, v: StepValues): { field: keyo
   return null;
 }
 
+// ---------- Submitting on a backend that may be waking up ----------
+// The free Render instance sleeps when idle and takes up to about a minute to wake, so a submission can
+// be slow, time out in the browser, or lose its connection after the server has already saved it.
+
+export const SUBMITTING_MESSAGE = "Submitting… this can take up to a minute. Please keep this page open.";
+/** The browser gives up on the submission after this long, then asks the server whether it was saved. */
+export const SUBMIT_TIMEOUT_MS = 120_000;
+/** The follow-up "was it saved?" check gets its own, shorter limit. */
+export const SAVED_CHECK_TIMEOUT_MS = 30_000;
+export const NO_RESPONSE_MESSAGE = "We couldn't reach our server, so your application wasn't sent. Check your connection and try again.";
+
+/**
+ * After a failed submission: could the server have saved it anyway? `response` is null when no answer came
+ * back (timeout, lost connection). Gateway errors without one of our error codes are the hosting proxy
+ * answering while the server may still be working. Any answer from our API itself (it carries a code, or
+ * is a plain 4xx/500) means nothing was saved.
+ */
+export function submitOutcomeUnknown(response: { status: number; code?: unknown } | null): boolean {
+  if (!response) return true;
+  return [502, 503, 504].includes(response.status) && response.code === undefined;
+}
+
+export const ALREADY_APPLIED_MESSAGE = "You already have an open franchise application.";
+
+/**
+ * The server refused the submission because this account already has an open application, typically a
+ * retry after a submission that did save. Not an error for the applicant: they belong on its status page.
+ * (DUPLICATE_MOBILE is different: another account's application uses the number, so it stays an error.)
+ */
+export function alreadyApplied(response: { code?: unknown; message?: unknown } | null): boolean {
+  if (!response) return false;
+  return response.code === "APPLICATION_EXISTS" || response.message === ALREADY_APPLIED_MESSAGE;
+}
+
+/** Statuses that end an application; any other status means the applicant has an open one. */
+export const CLOSED_APPLICATION_STATUSES = ["REJECTED", "WITHDRAWN"];
+
+/** Does GET /franchise/applications/me show an open application (so the submission was saved)? */
+export function hasOpenApplication(me: { application?: { status?: unknown } | null } | null | undefined): boolean {
+  const status = me?.application?.status;
+  return typeof status === "string" && !CLOSED_APPLICATION_STATUSES.includes(status);
+}
+
 /** Basis points as a percentage: 8000 → "80%", 1250 → "12.5%". */
 export function formatShareBps(bps: number): string {
   if (!Number.isInteger(bps) || bps < 0 || bps > 10_000) return "—";

@@ -75,3 +75,45 @@ test("PIN code: six digits, not starting with 0 (the backend's rule)", () => {
 test("the locked email field explains how to use a different email", () => {
   assert.equal(EMAIL_CHANGE_HINT, "To use a different email, sign in with that account.");
 });
+
+test("a failed submission is double-checked only when the server may have saved it anyway", async () => {
+  const { submitOutcomeUnknown } = await import("../lib/franchise-form.ts");
+  assert.equal(submitOutcomeUnknown(null), true, "timeout or lost connection: no answer came back");
+  for (const status of [502, 503, 504]) assert.equal(submitOutcomeUnknown({ status }), true, `gateway ${status} without our code`);
+  // Our API answered: nothing was saved, so its own message is shown.
+  assert.equal(submitOutcomeUnknown({ status: 503, code: "STORAGE_UNAVAILABLE" }), false);
+  for (const [status, code] of [[400, "INVALID_APPLICATION"], [409, "APPLICATION_EXISTS"], [409, "STATE_CLOSED"], [413, "FILE_TOO_LARGE"], [429, "RATE_LIMITED"], [401, undefined], [500, undefined]]) {
+    assert.equal(submitOutcomeUnknown({ status, code }), false, `${status} ${code}`);
+  }
+});
+
+test("the saved-anyway check counts only an open application", async () => {
+  const { hasOpenApplication } = await import("../lib/franchise-form.ts");
+  for (const status of ["APPLICATION_SUBMITTED", "UNDER_REVIEW", "INTERVIEW_DISCUSSION", "APPROVED", "PAYMENT_PENDING", "AGREEMENT_PENDING", "ACTIVE_FRANCHISE"]) {
+    assert.equal(hasOpenApplication({ application: { status } }), true, status);
+  }
+  for (const me of [{ application: null }, { application: { status: "REJECTED" } }, { application: { status: "WITHDRAWN" } }, {}, null, undefined, { application: { status: 7 } }]) {
+    assert.equal(hasOpenApplication(me), false, JSON.stringify(me));
+  }
+});
+
+test("the waiting message and the time limits", async () => {
+  const { SUBMITTING_MESSAGE, SUBMIT_TIMEOUT_MS, SAVED_CHECK_TIMEOUT_MS } = await import("../lib/franchise-form.ts");
+  assert.equal(SUBMITTING_MESSAGE.startsWith("Submitting… this can take up to a minute"), true);
+  // Longer than a cold start (about a minute) plus the upload, so a waking server isn't cut off.
+  assert.ok(SUBMIT_TIMEOUT_MS >= 90_000, String(SUBMIT_TIMEOUT_MS));
+  assert.ok(SAVED_CHECK_TIMEOUT_MS > 0 && SAVED_CHECK_TIMEOUT_MS < SUBMIT_TIMEOUT_MS);
+});
+
+test("a retry that finds the account's open application goes to its status page, not an error", async () => {
+  const { alreadyApplied, submitOutcomeUnknown } = await import("../lib/franchise-form.ts");
+  // The backend's 409, by code or by its exact message.
+  assert.equal(alreadyApplied({ status: 409, code: "APPLICATION_EXISTS", message: "You already have an open franchise application." }), true);
+  assert.equal(alreadyApplied({ code: "APPLICATION_EXISTS" }), true);
+  assert.equal(alreadyApplied({ message: "You already have an open franchise application." }), true);
+  // Someone else's application uses the mobile number: still an error for this applicant.
+  assert.equal(alreadyApplied({ code: "DUPLICATE_MOBILE", message: "An open franchise application already uses this mobile number." }), false);
+  for (const r of [null, {}, { code: "STATE_CLOSED" }, { code: "INVALID_APPLICATION", message: "Enter your full name." }]) assert.equal(alreadyApplied(r), false, JSON.stringify(r));
+  // It is a definite answer from our API, so no "was it saved?" check runs first.
+  assert.equal(submitOutcomeUnknown({ status: 409, code: "APPLICATION_EXISTS" }), false);
+});

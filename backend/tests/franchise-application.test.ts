@@ -420,6 +420,12 @@ describe("submission", () => {
     const r = await apply(u, fields({ applicantName: "Mail Applicant", mobile, address: "77, Secret Lane", pincode: "560034" }));
     assert.equal(r.status, 201, JSON.stringify(r.body));
     await flushAdminNotifications();
+    // The applicant's confirmation links to the status page, never the dashboard (it needs a course purchase).
+    const received = sentEmails.filter((m) => m.to === u.email);
+    assert.equal(received.length, 1, JSON.stringify(sentEmails.map((m) => [m.to, m.subject])));
+    assert.match(received[0].subject, new RegExp(`received — ${r.body.applicationNo}$`));
+    assert.match(received[0].html, /href="https?:\/\/[^"]+\/franchise\/application"/);
+    assert.equal(/dashboard/i.test(received[0].html), false, "confirmation must not send applicants to the dashboard");
     const mails = sentEmails.filter((m) => m.to === ADMIN_INBOX);
     assert.equal(mails.length, 1, JSON.stringify(sentEmails.map((m) => [m.to, m.subject])));
     const { subject, html } = mails[0];

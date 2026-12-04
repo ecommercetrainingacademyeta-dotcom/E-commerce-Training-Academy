@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Check, Loader2 } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
@@ -10,22 +11,36 @@ import { STATE_CLOSED_MESSAGE, STATE_RESERVED_MESSAGE, type FranchiseState } fro
 import { pincodeStateCheck, pincodeStateWarning } from "@/lib/pincode-state";
 import {
   ACCEPT_ATTR,
+  alreadyApplied,
   APPLICATION_STEPS,
   applicationStepIssue,
   checkFile,
   DOCUMENT_FIELDS,
   EMAIL_CHANGE_HINT,
   formatBytes,
+  hasOpenApplication,
   isValidMobile,
   isValidPincode,
   MOBILE_MESSAGE,
+  NO_RESPONSE_MESSAGE,
   normalizeMobile,
   normalizePincode,
   parseInvestment,
   PINCODE_MESSAGE,
   requirementFor,
+  SAVED_CHECK_TIMEOUT_MS,
+  SUBMIT_TIMEOUT_MS,
+  SUBMITTING_MESSAGE,
+  submitOutcomeUnknown,
   type DocumentRequirements,
 } from "@/lib/franchise-form";
+
+/** Aborts after `ms`. Not AbortSignal.timeout(): older Safari (iOS 15) doesn't have it. */
+function timeoutSignal(ms: number): AbortSignal {
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), ms);
+  return controller.signal;
+}
 
 interface Props {
   email: string;
@@ -53,6 +68,8 @@ export function FranchiseApplyForm({ email, defaultName, states, requirements, p
   const [privacyAccepted, setPrivacyAccepted] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The submission may or may not have been saved, and the follow-up check couldn't tell.
+  const [unconfirmed, setUnconfirmed] = useState(false);
   const chosen = useMemo(() => states.find((s) => s.id === stateId), [states, stateId]);
   const districts = chosen?.availability === "AVAILABLE" ? chosen.districts : [];
   // Advisory only: a note when the PIN's first digits don't fit the chosen state. It never blocks submission.
@@ -103,6 +120,7 @@ export function FranchiseApplyForm({ email, defaultName, states, requirements, p
     e.preventDefault();
     if (step < last) return goTo(step + 1); // Enter in an earlier step moves on instead of submitting
     setError(null);
+    setUnconfirmed(false);
     for (let s = 0; s < last; s++) {
       const issue = applicationStepIssue(s, values());
       if (issue) {
@@ -134,11 +152,34 @@ export function FranchiseApplyForm({ email, defaultName, states, requirements, p
       if (f) body.set(d.field, f, f.name);
     }
     setBusy(true);
-    try {
-      await api.post("/franchise/applications", body);
+    const received = () => {
       router.push("/franchise/application?submitted=1");
       router.refresh();
+    };
+    try {
+      await api.post("/franchise/applications", body, { signal: timeoutSignal(SUBMIT_TIMEOUT_MS) });
+      received();
     } catch (err) {
+      const response = err instanceof ApiError ? { status: err.status, code: err.data.code, message: err.message } : null;
+      // A retry after a submission that did save: show the application instead of an error.
+      if (alreadyApplied(response)) {
+        router.push("/franchise/application");
+        router.refresh();
+        return;
+      }
+      if (submitOutcomeUnknown(response)) {
+        // No clear answer (timeout, lost connection, gateway error): the server may have saved it anyway.
+        const saved = await savedAnyway();
+        if (saved) return received();
+        if (saved === null) {
+          setUnconfirmed(true);
+          return setBusy(false);
+        }
+        if (!response) {
+          setError(NO_RESPONSE_MESSAGE);
+          return setBusy(false);
+        }
+      }
       if (err instanceof ApiError && err.data.code === "POLICY_CHANGED") setError("The programme terms were just updated. Reload the page and try again.");
       else if (err instanceof ApiError && err.data.code === "STATE_CLOSED") setError(STATE_CLOSED_MESSAGE);
       else if (err instanceof ApiError && err.data.code === "STATE_RESERVED") setError(STATE_RESERVED_MESSAGE);
@@ -146,6 +187,16 @@ export function FranchiseApplyForm({ email, defaultName, states, requirements, p
       else if (err instanceof ApiError && err.data.code === "PRIVACY_NOTICE_NOT_ACCEPTED") setError("Please read and accept the privacy notice.");
       else setError(err instanceof Error ? err.message : "Something went wrong. Please try again.");
       setBusy(false);
+    }
+  }
+
+  /** Was the submission saved after all? true/false from the server, null if we couldn't find out. */
+  async function savedAnyway(): Promise<boolean | null> {
+    try {
+      const me = await api.get<{ application: { status: string } | null }>("/franchise/applications/me", { signal: timeoutSignal(SAVED_CHECK_TIMEOUT_MS) });
+      return hasOpenApplication(me);
+    } catch {
+      return null;
     }
   }
 
@@ -323,6 +374,20 @@ export function FranchiseApplyForm({ email, defaultName, states, requirements, p
       </section>
 
       {error && <p role="alert" className="text-sm text-danger">{error}</p>}
+      {unconfirmed && (
+        <p role="alert" className="text-sm text-danger">
+          We couldn&apos;t confirm that your application was received. Open{" "}
+          <Link href="/franchise/application" className="underline underline-offset-4">
+            My franchise application
+          </Link>{" "}
+          to check before submitting again.
+        </p>
+      )}
+      {busy && (
+        <p role="status" className="text-sm text-parchment-muted">
+          {SUBMITTING_MESSAGE}
+        </p>
+      )}
       <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-between">
         {step > 0 ? (
           <button type="button" onClick={() => goTo(step - 1)} className="btn-outline" disabled={busy}>
