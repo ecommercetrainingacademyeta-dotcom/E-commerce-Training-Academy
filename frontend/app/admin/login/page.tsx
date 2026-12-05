@@ -7,6 +7,26 @@ import { LogoMark } from "@/components/logo";
 import { PasswordInput } from "@/components/password-input";
 import { useAuth } from "@/contexts/auth-context";
 import { takeAdminLoginIdentifier } from "@/lib/admin-login-handoff";
+import { CODE_JUST_USED_MESSAGE, codeJustUsed, rememberUsedCode } from "@/lib/admin-mfa";
+
+/** This tab's sessionStorage, or null where the browser blocks it. */
+function tabStore(): Storage | null {
+  try {
+    return window.sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
+/** SHA-256 of a code, so the page never keeps the code itself ("" where Web Crypto isn't available). */
+async function hashCode(code: string): Promise<string> {
+  try {
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`eta-admin-code:${code}`));
+    return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+  } catch {
+    return "";
+  }
+}
 
 /**
  * Admin sign-in: password, then the 6-digit code from the admin's authenticator app (or a one-time recovery
@@ -21,6 +41,8 @@ function AdminLogin() {
   const [useRecovery, setUseRecovery] = useState(false);
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
+  // After an accepted code the form stays disabled until the browser has left for the admin area.
+  const [signingIn, setSigningIn] = useState(false);
   const reason = useSearchParams().get("reason");
   const [error, setError] = useState<string | null>(reason === "mfa" ? "Please sign in again with your authenticator code." : null);
 
@@ -57,15 +79,21 @@ function AdminLogin() {
 
   async function onCode(e: FormEvent) {
     e.preventDefault();
-    if (!challenge) return;
+    if (!challenge || busy) return;
     setError(null);
     const value = code.trim();
     if (!useRecovery && !/^\d{6}$/.test(value)) return setError("Enter the 6-digit code from your authenticator app.");
     if (useRecovery && value.replace(/[\s-]/g, "").length !== 12) return setError("Enter one of your 12-character recovery codes.");
     setBusy(true);
+    const codeHash = useRecovery ? "" : await hashCode(value);
+    // The server would refuse it as a repeat (and count it towards the lock); say what's actually wrong.
+    if (codeHash && codeJustUsed(tabStore(), codeHash)) {
+      setBusy(false);
+      return setError(CODE_JUST_USED_MESSAGE);
+    }
     const res = await verifyMfa(challenge, useRecovery ? { recoveryCode: value } : { code: value });
-    setBusy(false);
     if (!res.ok) {
+      setBusy(false);
       if (res.code === "MFA_CHALLENGE_INVALID") {
         setChallenge(null);
         setCode("");
@@ -73,8 +101,11 @@ function AdminLogin() {
       setError(res.error);
       return;
     }
-    router.push(res.recoveryCodesRemaining <= 3 ? "/admin/mfa?low=1" : "/admin");
-    router.refresh();
+    if (codeHash) rememberUsedCode(tabStore(), codeHash);
+    // Stay disabled and load the admin area as a full page: nothing can be submitted twice, and if the
+    // admin area sends us back here, a fresh sign-in page loads instead of a stuck one.
+    setSigningIn(true);
+    window.location.assign(res.recoveryCodesRemaining <= 3 ? "/admin/mfa?low=1" : "/admin");
   }
 
   return (
@@ -113,6 +144,7 @@ function AdminLogin() {
                 onChange={(e) => setCode(e.target.value)}
                 inputMode={useRecovery ? "text" : "numeric"}
                 autoComplete="one-time-code"
+                disabled={busy}
                 maxLength={useRecovery ? 20 : 6}
                 className="input-field tracking-widest"
                 placeholder={useRecovery ? "XXXX-XXXX-XXXX" : "123456"}
@@ -125,13 +157,21 @@ function AdminLogin() {
             </div>
             {error && <p role="alert" className="text-sm text-danger">{error}</p>}
             <button type="submit" disabled={busy} className="btn-gold w-full">
-              {busy ? <Loader2 className="h-4 w-4 animate-spin" aria-label="Verifying" /> : "Verify and sign in"}
+              {signingIn ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Signing you in…
+                </>
+              ) : busy ? (
+                <Loader2 className="h-4 w-4 animate-spin" aria-label="Verifying" />
+              ) : (
+                "Verify and sign in"
+              )}
             </button>
             <div className="flex justify-between text-xs">
-              <button type="button" className="text-gold-400 hover:underline" onClick={() => { setUseRecovery(!useRecovery); setCode(""); setError(null); }}>
+              <button type="button" disabled={busy} className="text-gold-400 hover:underline disabled:opacity-50" onClick={() => { setUseRecovery(!useRecovery); setCode(""); setError(null); }}>
                 {useRecovery ? "Use my authenticator app instead" : "I can't use my authenticator — use a recovery code"}
               </button>
-              <button type="button" className="text-parchment-muted hover:underline" onClick={() => { setChallenge(null); setCode(""); setError(null); }}>
+              <button type="button" disabled={busy} className="text-parchment-muted hover:underline disabled:opacity-50" onClick={() => { setChallenge(null); setCode(""); setError(null); }}>
                 Start again
               </button>
             </div>

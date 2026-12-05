@@ -1,17 +1,25 @@
 import { redirect } from "next/navigation";
 import { getSession } from "@/lib/session";
-import { api } from "@/lib/api";
-import { mfaRedirect } from "@/lib/admin-mfa";
+import { api, ApiError } from "@/lib/api";
+import { adminMfaGate } from "@/lib/admin-mfa";
+import { AdminCheckFailed } from "@/components/admin/admin-check-failed";
 import { DashboardShell } from "@/components/dashboard/shell";
 import { FranchiseAdminSectionNav } from "@/components/franchise/admin-section-nav";
 
 export default async function AdminLayout({ children }: { children: React.ReactNode }) {
-  const session = await getSession();
+  // getSession answers null for a refused token and throws when the server couldn't be asked at all.
+  const session = await getSession().catch(() => undefined);
+  if (session === undefined) return <AdminCheckFailed />;
   if (!session?.user || session.user.role !== "ADMIN") redirect("/admin/login");
   // Two-step verification: the API refuses admin calls without it; send the admin to set it up or sign in again.
-  const mfa = await api.get<{ enforced: boolean; enrolled: boolean; sessionVerified: boolean }>("/auth/mfa/status", { token: session.token }).catch(() => null);
-  const to = mfa ? mfaRedirect(mfa) : "/admin/login?reason=mfa";
-  if (to) redirect(to);
+  // A failed check (no answer, timeout, server error) shows "Try again" instead of a sign-in loop.
+  const mfa = await api.get<{ enforced: boolean; enrolled: boolean; sessionVerified: boolean }>("/auth/mfa/status", { token: session.token }).then(
+    (status) => ({ ok: true as const, status }),
+    (err: unknown) => ({ ok: false as const, httpStatus: err instanceof ApiError ? err.status : null }),
+  );
+  const gate = adminMfaGate(mfa);
+  if (gate.kind === "redirect") redirect(gate.to);
+  if (gate.kind === "retry") return <AdminCheckFailed />;
 
   return (
     <DashboardShell
