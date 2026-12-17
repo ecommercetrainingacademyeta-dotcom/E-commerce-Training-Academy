@@ -1,6 +1,6 @@
 import type { Request, Response } from "express";
 import { prisma } from "../config/prisma.js";
-import { payoutMethodSchema, referralClaimSchema, withdrawalRequestSchema } from "../utils/validation.js";
+import { PAYOUT_METHOD_MESSAGES, payoutMethodSchema, referralClaimSchema, withdrawalRequestSchema } from "../utils/validation.js";
 import { encryptJson } from "../utils/crypto.js";
 import { getPartnerBalance, getPartnerEarningsBreakdown } from "../services/commission.service.js";
 import { rateLimit } from "../utils/rate-limit.js";
@@ -65,8 +65,15 @@ export async function listPayoutMethods(req: Request, res: Response) {
 export async function createPayoutMethod(req: Request, res: Response) {
   const user = currentUser(req);
   const parsed = payoutMethodSchema.safeParse(req.body);
-  if (!parsed.success) throw new HttpError(400, "Invalid payout details");
-  const { type, label, ...details } = parsed.data;
+  if (!parsed.success) {
+    const known: readonly string[] = Object.values(PAYOUT_METHOD_MESSAGES);
+    throw new HttpError(400, parsed.error.issues.map((i) => i.message).find((m) => known.includes(m)) ?? "Invalid payout details");
+  }
+  const { type, label } = parsed.data;
+  const details =
+    parsed.data.type === "UPI"
+      ? { upiId: parsed.data.upiId }
+      : { accountHolderName: parsed.data.accountHolderName, accountNumber: parsed.data.accountNumber, ifsc: parsed.data.ifsc };
 
   const method = await prisma.payoutMethod.create({
     data: { userId: user.id, type, label, encryptedDetails: encryptJson(details) },

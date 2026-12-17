@@ -1,4 +1,12 @@
 import { z } from "zod";
+import {
+  ACCOUNT_NUMBER_PATTERN,
+  IFSC_PATTERN,
+  UPI_ID_PATTERN,
+  normalizeAccountNumber,
+  normalizeIfsc,
+  normalizeUpiId,
+} from "./payout-details.js";
 
 export const registerSchema = z.object({
   name: z.string().min(2).max(100),
@@ -44,19 +52,36 @@ export const createOrderSchema = z.object({
   referralCode: z.string().max(16).optional().nullable(),
 });
 
+/** The only messages a payout-method error may show the user (zod's own text can echo the submitted value). */
+export const PAYOUT_METHOD_MESSAGES = {
+  label: "Give this method a name (2–50 characters).",
+  upiId: "Enter a valid UPI ID, like name@okaxis.",
+  accountHolderName: "Enter the account holder's name as the bank has it.",
+  accountNumber: "Enter a valid account number (digits only).",
+  confirmAccountNumber: "The account numbers don't match.",
+  ifsc: "Enter a valid 11-character IFSC code, like SBIN0001234.",
+} as const;
+const M = PAYOUT_METHOD_MESSAGES;
+
+const payoutLabel = z.string(M.label).trim().min(2, M.label).max(50, M.label);
+
+// confirmAccountNumber is only compared with accountNumber; it is never stored.
 export const payoutMethodSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("UPI"),
-    label: z.string().min(2).max(50),
-    upiId: z.string().min(3).max(80),
+    label: payoutLabel,
+    upiId: z.string(M.upiId).max(100, M.upiId).transform(normalizeUpiId).pipe(z.string().regex(UPI_ID_PATTERN, M.upiId)),
   }),
-  z.object({
-    type: z.literal("BANK"),
-    label: z.string().min(2).max(50),
-    accountHolderName: z.string().min(2).max(100),
-    accountNumber: z.string().min(6).max(30),
-    ifsc: z.string().min(4).max(15),
-  }),
+  z
+    .object({
+      type: z.literal("BANK"),
+      label: payoutLabel,
+      accountHolderName: z.string(M.accountHolderName).trim().min(2, M.accountHolderName).max(100, M.accountHolderName),
+      accountNumber: z.string(M.accountNumber).max(40, M.accountNumber).transform(normalizeAccountNumber).pipe(z.string().regex(ACCOUNT_NUMBER_PATTERN, M.accountNumber)),
+      confirmAccountNumber: z.string(M.confirmAccountNumber).max(40, M.confirmAccountNumber).transform(normalizeAccountNumber),
+      ifsc: z.string(M.ifsc).max(20, M.ifsc).transform(normalizeIfsc).pipe(z.string().regex(IFSC_PATTERN, M.ifsc)),
+    })
+    .refine((d) => d.accountNumber === d.confirmAccountNumber, { message: M.confirmAccountNumber, path: ["confirmAccountNumber"] }),
 ]);
 
 export const withdrawalRequestSchema = z.object({

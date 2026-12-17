@@ -5,8 +5,11 @@ import { getPartnerBalance } from "../services/commission.service.js";
 import { attemptAutomatedPayout } from "../services/payout.service.js";
 import { reconcileOrderWithRazorpay } from "../services/order.service.js";
 import { RazorpayConfigError } from "../services/razorpay.service.js";
-import { currentUser } from "../middleware/auth.middleware.js";
+import { currentUser, sessionHasMfa } from "../middleware/auth.middleware.js";
 import { HttpError, param } from "../utils/http.js";
+import { decryptJson } from "../utils/crypto.js";
+import { rateLimit } from "../utils/rate-limit.js";
+import { maskPayoutDetails, readPayoutDetails, type PayoutDetails } from "../utils/payout-details.js";
 
 // ---------- Analytics ----------
 
@@ -237,6 +240,55 @@ export async function processWithdrawal(req: Request, res: Response) {
   });
 
   res.json({ withdrawal: updated });
+}
+
+// ---------- Withdrawal payout details (bank / UPI) ----------
+// Only ever for one withdrawal at a time, never in the list. Both endpoints need an admin session that
+// passed two-step verification — checked here even when ADMIN_MFA_ENFORCEMENT is off — and are never cached.
+
+const REVEALS_PER_HOUR = 10;
+
+async function loadPayoutDetails(req: Request, res: Response) {
+  res.setHeader("Cache-Control", "no-store");
+  const admin = currentUser(req);
+  const { verified } = await sessionHasMfa(admin.id, req.sessionMv);
+  if (!verified) throw new HttpError(403, "Sign in again with your authenticator code to see payment details.", { code: "MFA_REQUIRED" });
+
+  const withdrawal = await prisma.withdrawalRequest.findUnique({
+    where: { id: param(req, "id") },
+    select: { id: true, partnerId: true, payoutMethod: { select: { id: true, type: true, label: true, encryptedDetails: true } } },
+  });
+  if (!withdrawal) throw new HttpError(404, "Not found");
+  const { payoutMethod: m } = withdrawal;
+  let details: PayoutDetails;
+  try {
+    details = readPayoutDetails(m.type, decryptJson(m.encryptedDetails));
+  } catch {
+    throw new HttpError(500, "These payment details can't be read. Ask the user to add them again.");
+  }
+  return { admin, withdrawal, method: { id: m.id, type: m.type, label: m.label }, details };
+}
+
+export async function getWithdrawalPayoutDetails(req: Request, res: Response) {
+  const { method, details } = await loadPayoutDetails(req, res);
+  res.json({ method, details: maskPayoutDetails(details), masked: true });
+}
+
+export async function revealWithdrawalPayoutDetails(req: Request, res: Response) {
+  const { admin, withdrawal, method, details } = await loadPayoutDetails(req, res);
+  if (!rateLimit(`payout-reveal:${admin.id}`, REVEALS_PER_HOUR, 60 * 60 * 1000)) {
+    throw new HttpError(429, "Too many reveals in the last hour. Try again later.");
+  }
+  // Logged before the details are sent — no audit entry, no reveal. Never the account number, IFSC or UPI ID.
+  await prisma.auditLog.create({
+    data: {
+      actorId: admin.id,
+      action: "PAYOUT_DETAILS_REVEALED",
+      target: withdrawal.id,
+      metadata: { payoutMethodId: method.id, methodType: method.type, partnerId: withdrawal.partnerId, ip: req.ip ?? null },
+    },
+  });
+  res.json({ method, details, masked: false });
 }
 
 // ---------- Referral claims ----------

@@ -130,6 +130,8 @@ router.post("/admin/orders/:id/sync", asyncHandler(ops.syncOrder));
 // Withdrawals
 router.get("/admin/withdrawals", asyncHandler(ops.listWithdrawals));
 router.post("/admin/withdrawals/:id/process", asyncHandler(ops.processWithdrawal));
+router.get("/admin/withdrawals/:id/payout-details", asyncHandler(ops.getWithdrawalPayoutDetails));
+router.post("/admin/withdrawals/:id/payout-details/reveal", asyncHandler(ops.revealWithdrawalPayoutDetails));
 router.get("/admin/referral-claims", asyncHandler(ops.listReferralClaims));
 router.post("/admin/referral-claims/:id/review", asyncHandler(ops.reviewReferralClaim));
 
