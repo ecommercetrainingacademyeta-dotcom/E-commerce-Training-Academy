@@ -6,6 +6,7 @@ import { useEffect, useState, FormEvent } from "react";
 import Link from "next/link";
 import { ArrowLeft, Loader2, Plus, Landmark, Smartphone } from "lucide-react";
 import { formatInr, formatDate } from "@/lib/format";
+import { payoutFormError, type PayoutFormInput } from "@/lib/payout-details";
 
 interface PayoutMethod {
   id: string;
@@ -68,18 +69,22 @@ export default function WithdrawPage() {
   async function addMethod(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setMethodError(null);
-    setMethodBusy(true);
     const form = new FormData(e.currentTarget);
-    const payload =
+    const text = (name: string) => String(form.get(name) ?? "");
+    const payload: PayoutFormInput =
       methodType === "UPI"
-        ? { type: "UPI", label: form.get("label"), upiId: form.get("upiId") }
+        ? { type: "UPI", label: text("label"), upiId: text("upiId") }
         : {
             type: "BANK",
-            label: form.get("label"),
-            accountHolderName: form.get("accountHolderName"),
-            accountNumber: form.get("accountNumber"),
-            ifsc: form.get("ifsc"),
+            label: text("label"),
+            accountHolderName: text("accountHolderName"),
+            accountNumber: text("accountNumber"),
+            confirmAccountNumber: text("confirmAccountNumber"),
+            ifsc: text("ifsc"),
           };
+    const problem = payoutFormError(payload);
+    if (problem) return setMethodError(problem);
+    setMethodBusy(true);
     try {
       const res = await backendFetch("/api/payout-methods", {
         method: "POST",
@@ -207,21 +212,33 @@ export default function WithdrawPage() {
               {methodType === "UPI" ? (
                 <div>
                   <label className="label-field">UPI ID</label>
-                  <input name="upiId" required className="input-field" placeholder="name@bank" />
+                  <input name="upiId" required className="input-field" placeholder="name@okaxis" autoComplete="off" autoCapitalize="none" spellCheck={false} />
                 </div>
               ) : (
                 <>
                   <div>
                     <label className="label-field">Account Holder Name</label>
-                    <input name="accountHolderName" required className="input-field" />
+                    <input name="accountHolderName" required className="input-field" placeholder="As printed on your passbook" />
                   </div>
                   <div>
                     <label className="label-field">Account Number</label>
-                    <input name="accountNumber" required className="input-field" />
+                    <input name="accountNumber" required className="input-field" inputMode="numeric" autoComplete="off" />
+                  </div>
+                  <div>
+                    <label className="label-field">Re-enter Account Number</label>
+                    <input
+                      name="confirmAccountNumber"
+                      required
+                      className="input-field"
+                      inputMode="numeric"
+                      autoComplete="off"
+                      onPaste={(e) => e.preventDefault()}
+                    />
+                    <p className="mt-1 text-xs text-parchment-muted">Type it again — we pay only to this account.</p>
                   </div>
                   <div>
                     <label className="label-field">IFSC Code</label>
-                    <input name="ifsc" required className="input-field uppercase" />
+                    <input name="ifsc" required maxLength={11} className="input-field uppercase" placeholder="SBIN0001234" autoComplete="off" spellCheck={false} />
                   </div>
                 </>
               )}

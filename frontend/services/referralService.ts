@@ -2,7 +2,7 @@ import { api } from "@/lib/api";
 
 export type PayoutMethodInput =
   | { type: "UPI"; label: string; upiId: string }
-  | { type: "BANK"; label: string; accountHolderName: string; accountNumber: string; ifsc: string };
+  | { type: "BANK"; label: string; accountHolderName: string; accountNumber: string; confirmAccountNumber: string; ifsc: string };
 
 export const referralService = {
   stats: () => api.get<Record<string, unknown>>("/partner/stats"),

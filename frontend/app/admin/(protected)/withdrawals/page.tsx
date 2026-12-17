@@ -5,6 +5,7 @@ import { backendFetch } from "@/lib/api";
 import { useEffect, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { formatInr, formatDateTime } from "@/lib/format";
+import { PayoutDetailsPanel } from "@/components/admin/payout-details-panel";
 
 interface Withdrawal {
   id: string;
@@ -54,7 +55,8 @@ export default function AdminWithdrawalsPage() {
       <h1 className="font-display text-2xl font-semibold text-parchment">Withdrawal Requests</h1>
       <p className="mt-1 text-sm text-parchment-muted">
         RazorpayX auto-payouts are disabled until business KYC is complete — process manually below, then mark as
-        Success once the transfer is done outside the app.
+        Success once the transfer is done outside the app. Payment details are masked; &quot;Show&quot; reveals them for a
+        minute and is logged.
       </p>
 
       <div className="mt-6 space-y-3">
@@ -65,6 +67,7 @@ export default function AdminWithdrawalsPage() {
               <p className="text-xs text-parchment-muted">
                 {w.payoutMethod.label} · {w.payoutMethod.type} · {formatDateTime(w.requestedAt)}
               </p>
+              <PayoutDetailsPanel withdrawalId={w.id} autoLoad={w.status === "PENDING" || w.status === "PROCESSING"} />
             </div>
             <div className="flex items-center gap-3">
               <span className="text-lg font-bold text-parchment">{formatInr(w.amountInPaise)}</span>
